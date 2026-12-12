@@ -5,6 +5,7 @@ QKA经纪商模块
 支持可配置的佣金、印花税和滑点模拟。
 """
 
+import numpy as np
 import pandas as pd
 from typing import Any
 from qka.utils.logger import logger
@@ -77,19 +78,29 @@ class Broker:
         self.timestamp = date
         total_value = self.cash
         position_summary = {}
+        price = get('close')
         for symbol, pos in self.positions.items():
-            price = get('close')
+            current_price = None
             if symbol in price.index:
                 current_price = price[symbol]
-                market_value = pos['size'] * current_price
-                total_value += market_value
-                position_summary[symbol] = {
-                    'size': pos['size'],
-                    'avg_price': pos['avg_price'],
-                    'current_price': current_price,
-                    'market_value': market_value,
-                    'profit_pct': (current_price / pos['avg_price'] - 1) * 100 if pos['avg_price'] > 0 else 0,
-                }
+
+            # 停牌 / 退市：这只票当天没有价格（整行缺失或 NaN）。
+            # 旧代码直接 size * NaN → total_value 变 NaN → 上层 ffill 把整个净值曲线冻住。
+            # 停牌期间市值本来不变，沿用该票最后一次有效价格，这也是实盘的估值口径。
+            if current_price is None or not np.isfinite(current_price):
+                current_price = pos.get('last_price') or pos['avg_price']
+            else:
+                pos['last_price'] = current_price
+
+            market_value = pos['size'] * current_price
+            total_value += market_value
+            position_summary[symbol] = {
+                'size': pos['size'],
+                'avg_price': pos['avg_price'],
+                'current_price': current_price,
+                'market_value': market_value,
+                'profit_pct': (current_price / pos['avg_price'] - 1) * 100 if pos['avg_price'] > 0 else 0,
+            }
 
         self.trades.loc[self.timestamp] = {
             'cash': self.cash,
